@@ -396,5 +396,5 @@
     if (which === 'notas') renderNotes();
   }
 
-  window.KaykoFerramentas = { calculate, normalizeNotes, normalizeAttachments, mount, render };
+  (typeof window !== 'undefined' ? window : globalThis).KaykoFerramentas = { calculate, normalizeNotes, normalizeAttachments, mount, render };
 })();

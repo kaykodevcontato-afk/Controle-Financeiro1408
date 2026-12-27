@@ -1,6 +1,6 @@
 # Meu Controle Financeiro — Dev Kayko
 
-**Versão 2.2 · Novembro de 2026** · HTML, CSS e JavaScript · compatível com GitHub Pages.
+**Versão 2.7.0 · Dezembro de 2026** · HTML, CSS e JavaScript · compatível com GitHub Pages.
 
 Controle financeiro pessoal **manual**, sem servidor ou autenticação, com backups e navegação adaptável para desktop e celular. Não é instituição financeira, banco, corretora, carteira de criptomoedas ou sistema de pagamentos. Não realiza operações, Pix nem sincroniza saldos reais.
 
@@ -35,11 +35,15 @@ assets/js/relatorio-impressao.js  Janela de impressão
 assets/js/dividas-acordos.js     Regras de ofertas e parcelas
 assets/js/ferramentas.js        Calculadora e bloco de notas
 assets/css/ferramentas.css      Estilos das ferramentas
+assets/js/backup-cripto.js      Backup protegido por senha (AES-GCM)
+assets/css/zoom-responsivo.css  Ajustes de zoom/responsividade
+docs/GUIA_DE_EDICAO.md          Guia de manutenção
+tests/                          Testes automatizados (Node)
 README.md
 .nojekyll
 ```
 
-> O `index.html14off` que acompanhou os arquivos enviados é uma página de **projeto arquivado**, não faz parte deste sistema e não foi incluído. Os módulos auxiliares referenciados no HTML original não foram enviados. O pacote inclui versões funcionais reconstruídas deles; confira eventuais personalizações anteriores desses módulos antes de substituir seu site publicado.
+> O antigo `index.html14off` (página de projeto arquivado) foi removido na v2.7: não fazia parte deste sistema.
 
 ## Publicar no GitHub Pages
 
@@ -55,7 +59,7 @@ O GitHub Pages hospeda apenas arquivos públicos do programa. **Não suba backup
 
 O aplicativo utiliza a chave `kayko-controle-financeiro-v1` do `localStorage` e continua aceitando backups com `version: 1`, inclusive aqueles que ainda não têm as telas de Pix e dívidas. Os novos dados são preservados em backups exportados nesta versão.
 
-- Os registros ficam no perfil de navegador do dispositivo. Limpar o navegador pode apagá-los. Não existe sincronização automática nem criptografia de ponta a ponta do backup.
+- Os registros ficam no perfil de navegador do dispositivo. Limpar o navegador pode apagá-los. Não existe sincronização automática. O backup comum é texto puro; para proteger, use **Backup com senha** (AES-GCM + PBKDF2) ou **Backup sem chaves Pix**.
 - **Chaves Pix são informações identificáveis.** Cadastre somente chaves de recebimento, nunca senhas, PINs, códigos de autenticação ou chaves privadas de criptomoedas. Os dados de Pix estão no backup JSON; guarde esse arquivo em um local protegido.
 - Não disponibilize o site como serviço multiusuário contendo dados financeiros sensíveis sem adicionar autenticação, armazenamento seguro e separação de contas.
 - A carteira de cripto e a área de investimentos são simulações/registros manuais. Preços e retornos não são garantidos; falha de serviço significa **cotação indisponível**, nunca preço inventado.
@@ -133,3 +137,26 @@ Em **Dívidas e acordos → Adicionar/Editar**, informe o valor total da propost
 ## Versão 2.6 — várias chaves Pix no mesmo cadastro
 
 Em **Minhas chaves Pix**, clique em **Adicionar chave Pix**. Preencha a identificação, banco e titular uma vez e use **+ Adicionar outra chave** para cadastrar até 20 chaves (CPF, CNPJ, e-mail, celular ou aleatória). Cada chave é exibida individualmente e tem botões próprios de **Mostrar** e **Copiar**. Ao editar um cadastro, é possível adicionar ou remover chaves. Os backups anteriores com uma única chave são migrados automaticamente ao carregar, sem alterar a chave local de armazenamento. Ao excluir um cadastro, todas as suas chaves são excluídas. Faça backup antes de atualizar.
+
+
+## Versão 2.7 — proteção de dados e backup mais seguro
+
+- **Nunca sobrescreve em silêncio:** se os dados salvos estiverem ilegíveis, o site guarda uma cópia bruta de emergência no navegador, pausa o salvamento e mostra um aviso com opções (baixar dados brutos, importar backup ou recomeçar).
+- **Backup com data e hora no nome** (vários no mesmo dia não se confundem) e metadados `exportedAt`/`appVersion` no JSON. Backups antigos (`version: 1`, sem metadados) continuam importáveis.
+- **Backup sem chaves Pix** e **backup protegido por senha** (AES-GCM 256 + PBKDF2, via WebCrypto). Sem a senha, o arquivo protegido não abre — guarde a senha em local seguro.
+- **Importação com prévia:** antes de substituir, o site mostra o resumo do arquivo (lançamentos, apps, chaves Pix, data), avisa registros descartados/IDs repetidos regenerados, recusa backup de versão futura com mensagem clara e **baixa automaticamente um backup dos dados atuais** (`antes-de-importar-...`).
+- **Salvar sem fingir:** se o armazenamento falhar (cheio/bloqueado), o formulário continua aberto com os dados digitados e nada é dado como salvo.
+- **Celular:** teclado decimal nos campos de valor, botões de ação com área de toque de 44px e foco preso dentro do modal (Tab circula no diálogo).
+- **Painel** abre no mês corrente quando o mês salvo ficou no passado; saldo com mais de 2 casas (ex.: R$ 5,1875) aparece exato no card.
+- Compartilhar backup pede confirmação, porque o arquivo contém chaves Pix.
+
+## Como rodar os testes
+
+Requer Node.js (sem instalar dependências):
+
+```bash
+node --test tests/*.test.cjs
+for f in tests/*.test.js; do node "$f"; done
+```
+
+O teste de layout (`tests/zoom-layout.test.py`) é opcional e requer Python com `beautifulsoup4`.

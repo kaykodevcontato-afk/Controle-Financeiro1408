@@ -114,5 +114,5 @@
     return '';
   }
 
-  window.KaykoDividas = { normalizeDebt, selectedTotal, remaining, confirmedRemaining, discount, installmentSchedule, monthDate, validateDebt };
+  (typeof window !== 'undefined' ? window : globalThis).KaykoDividas = { normalizeDebt, selectedTotal, remaining, confirmedRemaining, discount, installmentSchedule, monthDate, validateDebt };
 })();

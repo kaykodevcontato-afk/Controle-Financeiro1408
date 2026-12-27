@@ -41,5 +41,5 @@
     ];
     return links;
   }
-  window.KaykoCotacoes = { validProvider, priceUSD, referenceLinks };
+  (typeof window !== 'undefined' ? window : globalThis).KaykoCotacoes = { validProvider, priceUSD, referenceLinks };
 })();

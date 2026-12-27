@@ -17,7 +17,7 @@
   };
 
   function getPriority(bill, date = new Date()) {
-    if (!bill.active) return { tone: 'gray', label: 'Pausada', description: 'Conta pausada', days: 9999, dueText: '—' };
+    if (!bill.active) return { tone: 'gray', label: 'Pausada', description: 'Conta pausada', days: 9999, dueText: '—', dueISO: '' };
     const due = nextDueDate(bill, date);
     const days = Math.round((due - dayStart(date)) / 86400000);
     const tone = days <= 1 ? 'red' : days <= 6 ? 'yellow' : 'green';
@@ -25,7 +25,8 @@
     return {
       tone, label, days,
       description: `Próximo vencimento em ${days} dia(s), sem confirmação de pagamento`,
-      dueText: due.toLocaleDateString('pt-BR')
+      dueText: due.toLocaleDateString('pt-BR'),
+      dueISO: `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, '0')}-${String(due.getDate()).padStart(2, '0')}`
     };
   }
   const sortBills = (bills, now = new Date()) => [...bills].sort((a, b) =>
@@ -33,5 +34,7 @@
     getPriority(a, now).days - getPriority(b, now).days ||
     a.name.localeCompare(b.name, 'pt-BR')
   );
-  window.ControlePrioridadeContas = { getPriority, sortBills, nextDueDate };
+  const api = { getPriority, sortBills, nextDueDate };
+  (typeof window !== 'undefined' ? window : globalThis).ControlePrioridadeContas = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

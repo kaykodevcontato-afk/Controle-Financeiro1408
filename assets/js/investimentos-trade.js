@@ -20,15 +20,29 @@
   function normalizeRecords(list) {
     return (Array.isArray(list) ? list : []).slice(0, 2000).map(x => ({
       id: String(x.id || `${Date.now()}-${Math.random()}`),
-      symbol: bySymbol[x.symbol] ? x.symbol : 'BTC',
+      symbol: bySymbol[x.symbol] ? x.symbol : '',
       quantity: number(x.quantity), buyPrice: number(x.buyPrice), currentPrice: number(x.currentPrice),
       date: /^\d{4}-\d{2}-\d{2}$/.test(x.date) ? x.date : '',
       notes: String(x.notes ?? '').slice(0, 120)
-    })).filter(x => x.quantity > 0 && x.buyPrice > 0);
+    })).filter(x => x.symbol && x.quantity > 0 && x.buyPrice > 0);
   }
   function normalizeSettings(settings = {}) {
     settings = settings && typeof settings === 'object' ? settings : {};
     return { usdBrl: number(settings.usdBrl) };
+  }
+
+  // Simulação pura (testável): quantas unidades o capital compra e o resultado
+  // se o preço variar changePercent%. Ativos fracionários aceitam fração.
+  function simular(symbol, capital, price, changePercent) {
+    const asset = bySymbol[symbol];
+    if (!asset || !Number.isFinite(capital) || capital < 0 || capital > 1e12
+      || !Number.isFinite(price) || price <= 0 || price > 1e12
+      || !Number.isFinite(changePercent) || changePercent < -100 || changePercent > 5000) return null;
+    const quantity = asset.fractional ? capital / price : Math.floor(capital / price);
+    const spent = quantity * price;
+    const remainder = capital - spent;
+    const futureValue = Math.max(0, quantity * price * (1 + changePercent / 100) + remainder);
+    return { quantity, spent, remainder, futureValue, gain: futureValue - capital };
   }
   function records() { return api.getRecords(); }
   function save(rows) { api.saveRecords(normalizeRecords(rows)); render(); }
@@ -174,5 +188,5 @@ const x = records().find(r => r.id === edit.dataset.invEdit); if (!x) return;
     });
     render();
   }
-  window.KaykoInvestimentos = { mount, render, normalizeRecords, normalizeSettings };
+  (typeof window !== 'undefined' ? window : globalThis).KaykoInvestimentos = { mount, render, normalizeRecords, normalizeSettings, simular };
 })();

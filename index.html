@@ -39,6 +39,8 @@
   <!-- Orçamento e ajustes responsivos para zoom de navegador (50% a 400%) -->
   <link href="assets/css/zoom-responsivo.css" rel="stylesheet"/>
   <script defer="" src="assets/js/ferramentas.js"></script>
+  <!-- Backup protegido por senha (AES-GCM + PBKDF2, WebCrypto) -->
+  <script defer="" src="assets/js/backup-cripto.js"></script>
   <script defer="" src="app.js">
   </script>
  </head>
@@ -1495,6 +1497,12 @@
         <button class="button button-outline" id="backupImport" type="button">
          ↑ Importar backup JSON
         </button>
+        <button class="button button-outline" id="backupExportNoPix" type="button">
+         ↓ Backup sem chaves Pix
+        </button>
+        <button class="button button-outline" id="backupExportProtected" type="button">
+         🔒 Backup com senha
+        </button>
         <button class="button button-outline" id="csvExport" type="button">
          ↓ Lançamentos CSV
         </button>
@@ -1595,6 +1603,32 @@
        </strong>
        <small>
         Enviar o arquivo por compartilhamento do aparelho, quando disponível.
+       </small>
+      </span>
+     </button>
+     <button class="backup-feature" id="backupNoPixNow" type="button">
+      <span class="backup-feature-icon">
+       ◈
+      </span>
+      <span>
+       <strong>
+        Backup sem chaves Pix
+       </strong>
+       <small>
+        Mesmo backup, mas sem nenhuma chave Pix no arquivo.
+       </small>
+      </span>
+     </button>
+     <button class="backup-feature" id="backupProtectedNow" type="button">
+      <span class="backup-feature-icon">
+       🔒
+      </span>
+      <span>
+       <strong>
+        Backup com senha
+       </strong>
+       <small>
+        Arquivo criptografado (AES-GCM). Sem a senha, não abre.
        </small>
       </span>
      </button>

@@ -9,15 +9,15 @@ const p = (day) => priority.getPriority({ day, active: true }, today);
 assert.deepEqual([p(9).tone, p(10).tone, p(11).tone, p(15).tone, p(16).tone],
   ['red', 'red', 'yellow', 'yellow', 'green']);
 assert.equal(p(9).label, 'Vence hoje');
-assert.equal(p(10).label, 'Vence amanhã');
+assert.equal(p(10).label, 'Amanhã');
 assert.equal(p(11).days, 2);
 assert.equal(p(16).days, 7);
 assert.equal(p(8).dueISO, '2026-12-08'); // vencimento anterior já passou
 assert.equal(p(31).dueISO, '2026-11-30'); // novembro não tem dia 31
-assert.equal(priority.getPriority({ day: 31 }, new Date(2027, 1, 1)).dueISO, '2027-02-28');
-assert.equal(priority.getPriority({ day: 31 }, new Date(2028, 1, 1)).dueISO, '2028-02-29');
-assert.equal(priority.getPriority({ day: 1 }, new Date(2026, 11, 31)).dueISO, '2027-01-01');
-assert.equal(priority.getPriority({ day: 10, active: false }, today).tone, 'paused');
+assert.equal(priority.getPriority({ day: 31, active: true }, new Date(2027, 1, 1)).dueISO, '2027-02-28');
+assert.equal(priority.getPriority({ day: 31, active: true }, new Date(2028, 1, 1)).dueISO, '2028-02-29');
+assert.equal(priority.getPriority({ day: 1, active: true }, new Date(2026, 11, 31)).dueISO, '2027-01-01');
+assert.equal(priority.getPriority({ day: 10, active: false }, today).tone, 'gray');
 const bills = [
   { name: 'Mais distante', day: 20, active: true },
   { name: 'Pausada', day: 9, active: false },

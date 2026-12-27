@@ -50,5 +50,5 @@
     const [cdi, selic] = await Promise.all([fetchOne(12), fetchOne(11)]);
     return { cdiAnnual: cdi.annual, selicAnnual: selic.annual, rateDate: `${cdi.date} (CDI) / ${selic.date} (Selic)` };
   }
-  window.KaykoRendimentos = { normalize, compare, fetchRates };
+  (typeof window !== 'undefined' ? window : globalThis).KaykoRendimentos = { normalize, compare, fetchRates };
 })();

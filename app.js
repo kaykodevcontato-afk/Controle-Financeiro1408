@@ -4,12 +4,20 @@
    Apenas consulta cotações públicas de ativos em provedores externos. */
 (() => {
   'use strict';
-  // MAPA DE EDIÇÃO: consulte docs/GUIA_DE_EDICAO.md para localizar cada seção.
+  // MAPA DE EDIÇÃO (busque pelo número da seção; detalhes em docs/GUIA_DE_EDICAO.md):
+  //   01 Armazenamento, validação (normalize) e proteção contra perda de dados
+  //   02 Menu, navegação e renderização das telas
+  //   03 Formulários de cadastro/edição (modal)   04 Salvar registros
+  //   05 Backup (completo, sem Pix, com senha), importação e CSV
+  //   06 Câmbio, criptomoedas e saldos externos   07 Inicialização e eventos
+  // Módulos em assets/js/ carregam antes deste arquivo e publicam em window.
   // Prioridades das contas: assets/js/contas-prioridades.js (cores no CSS correspondente).
   // Simulador de rendimento: assets/js/rendimentos-simulador.js (cores no CSS correspondente).
   // Fontes de câmbio e links: assets/js/cotacoes-fontes.js (CSS em assets/css/).
   // Investimentos e trade: assets/js/investimentos-trade.js + assets/css/investimentos-trade.css.
   const STORAGE_KEY = 'kayko-controle-financeiro-v1';
+  const APP_VERSION = '2.7.0';
+  const SUPPORTED_BACKUP_VERSION = 1; // Formato dos dados (version). Não confundir com APP_VERSION.
   const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
   const SHORT_MONTHS = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
   const EXPENSE_CATS = ['Moradia', 'Alimentação', 'Transporte', 'Contas', 'Saúde', 'Educação', 'Lazer', 'Compras', 'Dívidas', 'Outros'];
@@ -118,6 +126,14 @@
   const precise = n => Math.round((Number(n) || 0) * 1e8) / 1e8;
   const amountLabel = n => new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 8 }).format(Number(n) || 0);
   const cashLabel = (n, code) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: code, maximumFractionDigits: 2 }).format(Number(n) || 0);
+  // Saldo com mais de 2 casas (ex.: 5,1875) aparece exato, sem arredondar para 5,19.
+  const exactCashLabel = (n, code) => {
+    const value = Number(n) || 0;
+    const decimals = Math.min(8, (String(value).split('.')[1] || '').length);
+    return decimals > 2
+      ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: code, minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value)
+      : cashLabel(value, code);
+  };
   const CAT_COLORS = ['#38bd9b', '#6f9de8', '#f0ac80', '#9d8bd7', '#e47791', '#44b6c7', '#edc06e', '#87b99d', '#8592b0', '#b3a08b'];
   const $ = (selector) => document.querySelector(selector);
   const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -135,19 +151,89 @@
   let selectedCofferId = null;
   let toastTimeout;
   let previousFocus = null;
+  // Proteção contra perda: se os dados salvos estiverem ilegíveis, os saves
+  // ficam bloqueados até o usuário decidir (baixar o bruto, importar ou recomeçar).
+  let storageBlocked = false;
+  let emergencyBackupKey = null;
   // ===== 01. ARMAZENAMENTO, BACKUP COMPATÍVEL E VALIDAÇÃO =====
   function load() {
+    let raw = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      raw = localStorage.getItem(STORAGE_KEY);
       if (raw) db = normalize(JSON.parse(raw));
-    } catch (err) { console.warn('Não foi possível ler dados locais:', err); notify('Não foi possível abrir os dados deste navegador.', true); }
+    } catch (err) {
+      console.warn('Não foi possível ler dados locais:', err);
+      // Nunca sobrescrever em silêncio: guarda o conteúdo bruto numa chave de
+      // emergência e bloqueia os saves até o usuário escolher o que fazer.
+      storageBlocked = true;
+      db = defaultDB();
+      if (raw) {
+        emergencyBackupKey = `${STORAGE_KEY}-corrompido-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+        try { localStorage.setItem(emergencyBackupKey, raw); } catch { emergencyBackupKey = null; }
+      }
+      showStorageRecovery(raw);
+      return;
+    }
+    // Painel abre no mês corrente quando o mês salvo ficou no passado.
+    const now = new Date();
+    if (db.settings.year < now.getFullYear() || (db.settings.year === now.getFullYear() && db.settings.month < now.getMonth() + 1)) {
+      db.settings.year = now.getFullYear();
+      db.settings.month = now.getMonth() + 1;
+    }
   }
-  function normalize(candidate) {
+  function showStorageRecovery(raw) {
+    const banner = document.createElement('div');
+    banner.className = 'storage-recovery';
+    banner.setAttribute('role', 'alert');
+    banner.innerHTML = `<strong>Não foi possível abrir os dados salvos neste navegador.</strong>
+      <span>Nada foi apagado: o conteúdo original foi guardado${emergencyBackupKey ? ' numa cópia de emergência' : ''} e o salvamento está pausado para não sobrescrever seus dados. Baixe a cópia bruta, importe um backup ou recomece do zero.</span>
+      <div class="storage-recovery-actions">
+        <button type="button" class="button button-primary" data-recovery="download">Baixar dados brutos</button>
+        <button type="button" class="button button-outline" data-recovery="import">Importar backup</button>
+        <button type="button" class="button button-outline" data-recovery="reset">Recomeçar do zero</button>
+      </div>`;
+    document.body.prepend(banner);
+    banner.addEventListener('click', (e) => {
+      const action = e.target.closest('[data-recovery]')?.dataset.recovery;
+      if (!action) return;
+      if (action === 'download') {
+        downloadFile(`controle-financeiro-dados-brutos-${backupTimestamp()}.json`, raw || '', 'application/json;charset=utf-8');
+        notify('Cópia bruta baixada. Guarde em local privado.');
+      } else if (action === 'import') {
+        $('#backupFile').click();
+      } else if (action === 'reset') {
+        if (!confirm('Recomeçar do zero neste navegador? Os dados ilegíveis continuam guardados na cópia de emergência, mas o site passará a salvar os novos registros.')) return;
+        storageBlocked = false;
+        banner.remove();
+        save(); render();
+        notify('Pronto: salvamento liberado com um cadastro novo.');
+      }
+    });
+  }
+  // normalize(candidate, report): valida e limpa os dados. O report opcional
+  // conta registros descartados e IDs regenerados para avisar na importação.
+  function normalize(candidate, report = null) {
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+      && Number.isInteger(candidate.version) && candidate.version > SUPPORTED_BACKUP_VERSION) {
+      throw new Error(`Este backup é de uma versão mais nova do site (formato ${candidate.version}). Atualize o Meu Controle Financeiro antes de importar, para não perder dados.`);
+    }
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || candidate.version !== 1 || !Array.isArray(candidate.transactions) || !Array.isArray(candidate.bills) || !Array.isArray(candidate.goals) || !candidate.budgets || typeof candidate.budgets !== 'object' || Array.isArray(candidate.budgets)) throw new Error('Backup inválido ou incompatível.');
+    const noteDiscard = (label, count) => { if (report && count > 0) { report.discarded += count; report.details.push(`${count} em ${label}`); } };
+    const limited = (list, max, label) => { noteDiscard(label, Math.max(0, list.length - max)); return list.slice(0, max); };
+    const onlyObjects = (list, label) => { const ok = list.filter(x => x && typeof x === 'object' && !Array.isArray(x)); noteDiscard(label, list.length - ok.length); return ok; };
+    const dedupeIds = (list, label) => {
+      const seen = new Set(); let regenerated = 0;
+      for (const item of list) {
+        if (!item.id || seen.has(item.id)) { item.id = uid(); regenerated++; }
+        seen.add(item.id);
+      }
+      if (report && regenerated) { report.regeneratedIds += regenerated; report.details.push(`${regenerated} ID(s) repetido(s) regenerado(s) em ${label}`); }
+      return list;
+    };
     const amount = n => (typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1e12) ? dec(n) : 0;
     const clean = s => String(s ?? '').slice(0, 500);
     const types = ['Entrada', 'Gasto', 'Reserva', 'Resgate'];
-    const transactions = candidate.transactions.slice(0, 30000).map(t => ({ id: clean(t.id || uid()), date: /^\d{4}-\d{2}-\d{2}$/.test(t.date) ? t.date : today(), type: types.includes(t.type) ? t.type : 'Gasto', category: clean(t.category), description: clean(t.description), payment: clean(t.payment), amount: amount(t.amount), goalId: clean(t.goalId), cofferId: clean(t.cofferId), boxSlot: Number.isInteger(t.boxSlot) && t.boxSlot >= 0 && t.boxSlot < 500 ? t.boxSlot : null, notes: clean(t.notes) }));
+    const transactions = limited(onlyObjects(candidate.transactions, 'lançamentos'), 30000, 'lançamentos').map(t => ({ id: clean(t.id || uid()), date: /^\d{4}-\d{2}-\d{2}$/.test(t.date) ? t.date : today(), type: types.includes(t.type) ? t.type : 'Gasto', category: clean(t.category), description: clean(t.description), payment: clean(t.payment), amount: amount(t.amount), goalId: clean(t.goalId), cofferId: clean(t.cofferId), boxSlot: Number.isInteger(t.boxSlot) && t.boxSlot >= 0 && t.boxSlot < 500 ? t.boxSlot : null, notes: clean(t.notes) }));
     const customCategories = [...new Set((Array.isArray(candidate.customCategories) ? candidate.customCategories : []).slice(0, 100).map(c => clean(c).trim().slice(0, 60)).filter(c => c && !EXPENSE_CATS.some(d => d.toLowerCase() === c.toLowerCase())))];
     // Catálogo explícito permite editar/excluir inclusive categorias de fábrica.
     const sourceCatalog = Array.isArray(candidate.categoryCatalog) ? candidate.categoryCatalog : [...EXPENSE_CATS, ...customCategories];
@@ -156,7 +242,7 @@
     const categoryNotes = Object.fromEntries(Object.entries(candidate.categoryNotes && typeof candidate.categoryNotes === 'object' ? candidate.categoryNotes : {}).filter(([key]) => allowedCategories.includes(key)).slice(0, 200).map(([key, val]) => [key, clean(val).slice(0, 500)]));
     const customCryptos = (Array.isArray(candidate.customCryptos) ? candidate.customCryptos : []).slice(0, 200).map(c => ({ symbol: clean(c.symbol).trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15), name: clean(c.name).trim().slice(0, 80), paprikaId: clean(c.paprikaId).trim().slice(0, 100), geckoId: clean(c.geckoId).trim().slice(0, 100) })).filter(c => c.symbol && c.name && !Object.hasOwn(CRYPTO_ASSETS, c.symbol));
     const validCrypto = new Set([...Object.keys(CRYPTO_ASSETS), ...customCryptos.map(c => c.symbol)]);
-    const pixKeys = (Array.isArray(candidate.pixKeys) ? candidate.pixKeys : []).slice(0, 200).map(x => {
+    const pixKeys = limited(onlyObjects(Array.isArray(candidate.pixKeys) ? candidate.pixKeys : [], 'chaves Pix'), 200, 'chaves Pix').map(x => {
       // Migração automática: cadastros antigos com uma chave passam a ter uma lista.
       const validTypes = ['cpf', 'cnpj', 'email', 'phone', 'random'];
       const rawKeys = Array.isArray(x.keys) && x.keys.length ? x.keys : [{ type: x.type, key: x.key }];
@@ -169,17 +255,17 @@
         bank: clean(x.bank).slice(0, 100), owner: clean(x.owner).slice(0, 100),
         notes: clean(x.notes).slice(0, 500) };
     });
-    const debts = (Array.isArray(candidate.debts) ? candidate.debts : []).slice(0, 1000).map(x => window.KaykoDividas.normalizeDebt({ ...x, id: clean(x.id || uid()) }));
+    const debts = limited(onlyObjects(Array.isArray(candidate.debts) ? candidate.debts : [], 'dívidas'), 1000, 'dívidas').map(x => window.KaykoDividas.normalizeDebt({ ...x, id: clean(x.id || uid()) }));
     const notes = window.KaykoFerramentas.normalizeNotes(candidate.notes);
-    const bills = candidate.bills.slice(0, 1000).map(b => ({ id: clean(b.id || uid()), name: clean(b.name), category: allowedCategories.includes(b.category) ? b.category : 'Outros', day: clamp(Math.floor(Number(b.day) || 1), 1, 31), amount: amount(b.amount), active: b.active !== false, paidMonths: [...new Set((Array.isArray(b.paidMonths) ? b.paidMonths : []).filter(x => /^\d{4}-(0[1-9]|1[0-2])$/.test(x)))].slice(-120) }));
-    const goals = candidate.goals.slice(0, 1000).map(g => ({ id: clean(g.id || uid()), name: clean(g.name), target: amount(g.target), initial: amount(g.initial) }));
-    const coffers = (Array.isArray(candidate.coffers) ? candidate.coffers : []).slice(0, 200).map(c => ({
+    const bills = limited(onlyObjects(candidate.bills, 'contas fixas'), 1000, 'contas fixas').map(b => ({ id: clean(b.id || uid()), name: clean(b.name), category: allowedCategories.includes(b.category) ? b.category : 'Outros', day: clamp(Math.floor(Number(b.day) || 1), 1, 31), amount: amount(b.amount), active: b.active !== false, paidMonths: [...new Set((Array.isArray(b.paidMonths) ? b.paidMonths : []).filter(x => /^\d{4}-(0[1-9]|1[0-2])$/.test(x)))].slice(-120) }));
+    const goals = limited(onlyObjects(candidate.goals, 'metas'), 1000, 'metas').map(g => ({ id: clean(g.id || uid()), name: clean(g.name), target: amount(g.target), initial: amount(g.initial) }));
+    const coffers = limited(onlyObjects(Array.isArray(candidate.coffers) ? candidate.coffers : [], 'cofrinhos'), 200, 'cofrinhos').map(c => ({
       id: clean(c.id || uid()), name: clean(c.name), mode: c.mode === 'woodbox' ? 'woodbox' : 'free',
       target: amount(c.target), initial: amount(c.initial),
       plan: WOODBOX_PLANS[c.plan] ? c.plan : 'mil',
       count: clamp(Math.floor(Number(c.count) || 100), 1, 500), unit: amount(c.unit)
     }));
-    const wallets = (Array.isArray(candidate.wallets) ? candidate.wallets : []).slice(0, 1000).map(w => {
+    const wallets = limited(onlyObjects(Array.isArray(candidate.wallets) ? candidate.wallets : [], 'apps/saldos'), 1000, 'apps/saldos').map(w => {
       const kind = ['money', 'points', 'crypto'].includes(w.kind) ? w.kind : 'money';
       const currency = kind === 'crypto' && validCrypto.has(w.currency) ? w.currency : kind === 'money' && FIAT_CURRENCIES.includes(w.currency) ? w.currency : 'BRL';
       const number = v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1e12 ? precise(v) : 0;
@@ -194,9 +280,17 @@
       }
     }
     const settings = candidate.settings || {};
-    return { version: 1, transactions, bills, goals, coffers, wallets, investments, customCategories, categoryCatalog, categoryNotes, customCryptos, pixKeys, debts, notes, budgets, settings: { month: clamp(Math.floor(Number(settings.month) || 11), 1, 12), year: clamp(Math.floor(Number(settings.year) || 2026), 2000, 2100), monthlySavingsTarget: amount(settings.monthlySavingsTarget), themeMode: settings.themeMode === 'dark' ? 'dark' : 'light', themePalette: ['current', 'blue', 'pink', 'purple'].includes(settings.themePalette) ? settings.themePalette : 'current', cryptoQuoteSource: window.KaykoCotacoes.validProvider(settings.cryptoQuoteSource), cryptoFavorites: (Array.isArray(settings.cryptoFavorites) ? settings.cryptoFavorites : []).filter(x => validCrypto.has(x)).slice(0, 200), investmentSimulator: window.KaykoRendimentos.normalize(settings.investmentSimulator), investmentMarket: window.KaykoInvestimentos.normalizeSettings(settings.investmentMarket) } };
+    // IDs repetidos (ex.: backup editado à mão) são regenerados para editar/
+    // excluir atingir um registro só. Referências (meta/cofrinho) apontam
+    // para a primeira ocorrência, que mantém o ID original.
+    dedupeIds(transactions, 'lançamentos'); dedupeIds(bills, 'contas fixas');
+    dedupeIds(goals, 'metas'); dedupeIds(coffers, 'cofrinhos');
+    dedupeIds(wallets, 'apps/saldos'); dedupeIds(pixKeys, 'chaves Pix');
+    dedupeIds(debts, 'dívidas'); dedupeIds(investments, 'investimentos');
+    return { version: 1, transactions, bills, goals, coffers, wallets, investments, customCategories, categoryCatalog, categoryNotes, customCryptos, pixKeys, debts, notes, budgets, settings: { month: clamp(Math.floor(Number(settings.month) || new Date().getMonth() + 1), 1, 12), year: clamp(Math.floor(Number(settings.year) || new Date().getFullYear()), 2000, 2100), monthlySavingsTarget: amount(settings.monthlySavingsTarget), themeMode: settings.themeMode === 'dark' ? 'dark' : 'light', themePalette: ['current', 'blue', 'pink', 'purple'].includes(settings.themePalette) ? settings.themePalette : 'current', cryptoQuoteSource: window.KaykoCotacoes.validProvider(settings.cryptoQuoteSource), cryptoFavorites: (Array.isArray(settings.cryptoFavorites) ? settings.cryptoFavorites : []).filter(x => validCrypto.has(x)).slice(0, 200), investmentSimulator: window.KaykoRendimentos.normalize(settings.investmentSimulator), investmentMarket: window.KaykoInvestimentos.normalizeSettings(settings.investmentMarket) } };
   }
   function save() {
+    if (storageBlocked) { notify('Salvamento pausado: resolva o aviso de dados ilegíveis no topo da página.', true); return false; }
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(db)); return true; }
     catch (err) { console.warn(err); notify('Armazenamento cheio ou bloqueado. Exporte um backup.', true); return false; }
   }
@@ -306,8 +400,10 @@
     const paid = new Set(bill.paidMonths || []);
     const wasPaid = paid.has(key);
     if (wasPaid) paid.delete(key); else paid.add(key);
+    const previousPaid = bill.paidMonths;
     bill.paidMonths = [...paid].sort().slice(-120);
     if (save()) { render(); notify(wasPaid ? 'Pagamento desmarcado.' : 'Conta marcada como paga neste mês!'); }
+    else { bill.paidMonths = previousPaid; render(); }
   }
   function renderUpcomingBills() {
     const priorityRules = window.ControlePrioridadeContas;
@@ -572,12 +668,16 @@
   function deleteCoffer(id) {
     const c = db.coffers.find(x => x.id === id); if (!c) return;
     if (!confirm(`Excluir o cofrinho "${c.name}"? Os depósitos e resgates continuarão no histórico financeiro, mas perderão o vínculo com este cofrinho. Faça backup antes, se necessário.`)) return;
+    const snapshot = JSON.parse(JSON.stringify(db));
     db.coffers = db.coffers.filter(x => x.id !== id);
     db.transactions.forEach(t => { if (t.cofferId === id) { t.cofferId = ''; t.boxSlot = null; } });
-    selectedCofferId = db.coffers[0]?.id || null; save(); render(); notify('Cofrinho excluído. Histórico financeiro preservado.');
+    selectedCofferId = db.coffers[0]?.id || null;
+    if (!save()) { db = snapshot; render(); return; }
+    render(); notify('Cofrinho excluído. Histórico financeiro preservado.');
   }
   const field = (name, label, html, wide = false, help = '') => `<div class="form-field ${wide ? 'wide' : ''}"><label for="form-${name}">${label}</label>${html}${help ? `<p class="field-help">${help}</p>` : ''}</div>`;
-  const input = (name, type, value, required = false, extra = '') => `<input id="form-${name}" name="${name}" type="${type}" ${required ? 'required' : ''} ${extra} value="${esc(value)}">`;
+  // Campos de valor ganham inputmode decimal: teclado numérico com vírgula no celular.
+  const input = (name, type, value, required = false, extra = '') => `<input id="form-${name}" name="${name}" type="${type}" ${type === 'number' && !extra.includes('inputmode') ? 'inputmode="decimal"' : ''} ${required ? 'required' : ''} ${extra} value="${esc(value)}">`;
   const select = (name, values, value, extra = '') => `<select id="form-${name}" name="${name}" ${extra}>${values.map(v => `<option value="${esc(v[0])}" ${v[0] === value ? 'selected' : ''}>${esc(v[1])}</option>`).join('')}</select>`;
   const choices = arr => arr.map(c => [c, c]);
   // ===== PONTOS: MENU COM GRUPOS E EXEMPLOS SEPARADOS =====
@@ -866,6 +966,8 @@
   // ===== 04. SALVAR OS REGISTROS =====
   function handleSubmit(event) {
     event.preventDefault(); if (!editing) return;
+    // Cópia para desfazer tudo se o salvamento falhar (ex.: armazenamento cheio).
+    const snapshot = JSON.parse(JSON.stringify(db));
     const form = $('#entityForm');
     if (!form.reportValidity()) return;
     const fields = Object.fromEntries(new FormData(form).entries());
@@ -998,22 +1100,32 @@
       if (withdraw && amount > cofferBalance(c)) { notify('O resgate não pode exceder o saldo do cofrinho.', true); return; }
       db.transactions.push({ id: uid(), date: fields.date, type: withdraw ? 'Resgate' : 'Reserva', category: 'Economia', description: `${withdraw ? 'Retirada' : 'Depósito'} · ${c.name}`, payment: '', amount, goalId: '', cofferId: c.id, boxSlot: null, notes: '' });
     }
-    const succeeded = save(); closeModal(); render(); if (succeeded) notify(id ? 'Registro atualizado!' : 'Registro adicionado!');
+    if (!save()) {
+      db = snapshot;
+      notify('Não foi possível salvar. Seus dados anteriores foram mantidos e o formulário continua aberto: exporte um backup ou libere espaço e tente de novo.', true);
+      return;
+    }
+    closeModal(); render(); notify(id ? 'Registro atualizado!' : 'Registro adicionado!');
   }
   function removeEntity(kind, id) {
     const group = kind === 'transaction' ? 'transactions' : kind === 'bill' ? 'bills' : 'goals';
     const record = db[group].find(x => x.id === id); if (!record) return;
     const desc = record.description || record.name;
     if (!confirm(`Excluir "${desc}"? Esta ação não pode ser desfeita.`)) return;
+    const snapshot = JSON.parse(JSON.stringify(db));
     db[group] = db[group].filter(x => x.id !== id);
     // Reservas ligadas a metas removidas continuam salvas como reservas sem meta.
     if (kind === 'goal') db.transactions.forEach(t => { if (t.goalId === id) t.goalId = '' });
-    save(); render(); notify('Registro excluído.');
+    if (!save()) { db = snapshot; render(); return; }
+    render(); notify('Registro excluído.');
   }
   function deleteWallet(id) {
     const w = db.wallets.find(w => w.id === id); if (!w) return;
     if (!confirm(`Remover o aplicativo "${w.app}" e o saldo registrado?`)) return;
-    db.wallets = db.wallets.filter(w => w.id !== id); save(); render(); notify('Saldo externo removido.');
+    const snapshot = JSON.parse(JSON.stringify(db));
+    db.wallets = db.wallets.filter(w => w.id !== id);
+    if (!save()) { db = snapshot; render(); return; }
+    render(); notify('Saldo externo removido.');
   }
   function deleteCategory(name) {
     if (!db.categoryCatalog.includes(name)) return;
@@ -1021,11 +1133,13 @@
       notify('Esta categoria é utilizada. Reclassifique lançamentos e contas antes de excluí-la.', true); return;
     }
     if (!confirm(`Excluir a categoria "${name}" e seus limites de orçamento de todos os meses?`)) return;
+    const snapshot = JSON.parse(JSON.stringify(db));
     db.categoryCatalog = db.categoryCatalog.filter(c => c !== name);
     db.customCategories = db.customCategories.filter(c => c !== name);
     delete db.categoryNotes[name];
     for (const budget of Object.values(db.budgets)) delete budget[name];
-    save(); renderBudgets(); notify('Categoria removida.');
+    if (!save()) { db = snapshot; renderBudgets(); return; }
+    renderBudgets(); notify('Categoria removida.');
   }
   function saveBudget(inputEl) {
     const cat = inputEl.dataset.budgetCat;
@@ -1033,9 +1147,11 @@
     const key = monthKey(); const value = inputEl.value.trim();
     const number = Number(value);
     if (value !== '' && (!Number.isFinite(number) || number < 0 || number > 1e9)) { notify('Informe um teto válido (zero ou maior).', true); renderBudgets(); return; }
+    const snapshot = JSON.parse(JSON.stringify(db.budgets));
     if (!db.budgets[key]) db.budgets[key] = {};
     if (value === '') delete db.budgets[key][cat]; else db.budgets[key][cat] = dec(number);
-    save(); renderBudgets(); notify('Limite mensal salvo.');
+    if (!save()) { db.budgets = snapshot; renderBudgets(); return; }
+    renderBudgets(); notify('Limite mensal salvo.');
   }
   function copyBudget() {
     const previous = new Date(db.settings.year, db.settings.month - 2, 1);
@@ -1058,15 +1174,50 @@
     const blob = new Blob([content], { type });
     const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  function backupFilename() { return `controle-financeiro-backup-${today().replaceAll('-', '')}.json`; }
+  // Nome com data + hora: vários backups no mesmo dia não se confundem.
+  function backupTimestamp(date = new Date()) {
+    const pad = n => String(n).padStart(2, '0');
+    return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+  }
+  function backupFilename(suffix = '') { return `controle-financeiro-backup-${backupTimestamp()}${suffix}.json`; }
+  // Conteúdo do backup: os dados (version: 1) + metadados de exportação.
+  // Backups antigos sem exportedAt/appVersion continuam importáveis.
+  function buildBackupPayload({ includePix = true } = {}) {
+    return {
+      ...db,
+      pixKeys: includePix ? db.pixKeys : [],
+      exportedAt: new Date().toISOString(),
+      appVersion: APP_VERSION,
+      backupIncludesPix: includePix
+    };
+  }
   function backupExport() {
     // Download explícito: nunca salvar dados privados no repositório do GitHub.
-    downloadFile(backupFilename(), JSON.stringify(db, null, 2), 'application/json;charset=utf-8');
-    notify('Backup do dia gerado! Guarde o arquivo JSON em local privado.');
+    downloadFile(backupFilename(), JSON.stringify(buildBackupPayload(), null, 2), 'application/json;charset=utf-8');
+    notify('Backup gerado! Guarde o arquivo JSON em local privado.');
+  }
+  function backupExportNoPix() {
+    downloadFile(backupFilename('-sem-pix'), JSON.stringify(buildBackupPayload({ includePix: false }), null, 2), 'application/json;charset=utf-8');
+    notify('Backup sem chaves Pix gerado.');
+  }
+  // Backup protegido por senha: AES-GCM 256 + PBKDF2 (WebCrypto, sem servidor).
+  // Sem a senha não há como recuperar o arquivo: guarde a senha em local seguro.
+  async function backupExportProtected() {
+    if (!window.crypto?.subtle) { notify('Este navegador não suporta backup com senha (WebCrypto). Use o backup comum em local privado.', true); return; }
+    const password = prompt('Crie uma senha para este backup (mínimo 6 caracteres).\nSem ela, o arquivo não poderá ser aberto.');
+    if (password === null) return;
+    if (password.length < 6) { notify('Senha muito curta: use pelo menos 6 caracteres.', true); return; }
+    if (prompt('Repita a senha para confirmar:') !== password) { notify('As senhas não conferem. Backup cancelado.', true); return; }
+    try {
+      const envelope = await window.KaykoBackupCripto.encryptPayload(buildBackupPayload(), password, APP_VERSION);
+      downloadFile(backupFilename('-protegido'), JSON.stringify(envelope, null, 2), 'application/json;charset=utf-8');
+      notify('Backup protegido por senha gerado!');
+    } catch (err) { console.warn(err); notify('Não foi possível gerar o backup protegido.', true); }
   }
   async function backupShare() {
+    if (!confirm('O arquivo compartilhado contém TODOS os seus dados, incluindo chaves Pix. Compartilhar mesmo assim?')) return;
     // Compartilhar só depois de clique do usuário. Web Share API depende do navegador/HTTPS.
-    const file = new File([JSON.stringify(db, null, 2)], backupFilename(), { type: 'application/json' });
+    const file = new File([JSON.stringify(buildBackupPayload(), null, 2)], backupFilename(), { type: 'application/json' });
     if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function' || !navigator.canShare({ files: [file] })) {
       backupExport();
       notify('Backup baixado. Envie o JSON por um meio privado e importe no outro aparelho.');
@@ -1099,11 +1250,40 @@
     if (!file) return;
     try {
       if (file.size > 15e6) throw new Error('Arquivo muito grande (limite de 15 MB).');
-      const candidate = normalize(JSON.parse(await file.text()));
-      if (!confirm('Importar este backup? TODOS os dados deste navegador serão substituídos pelos do arquivo. Exporte seus dados atuais antes de continuar.')) return;
+      let parsed = JSON.parse(await file.text());
+      if (window.KaykoBackupCripto?.isProtected(parsed)) {
+        if (!window.crypto?.subtle) throw new Error('Este navegador não suporta abrir backup com senha (WebCrypto).');
+        const password = prompt('Este backup é protegido por senha. Digite a senha para importar:');
+        if (password === null) return;
+        try { parsed = await window.KaykoBackupCripto.decryptEnvelope(parsed, password); }
+        catch { throw new Error('Senha incorreta ou arquivo protegido danificado. Nada foi importado.'); }
+      }
+      const report = { discarded: 0, regeneratedIds: 0, details: [] };
+      const candidate = normalize(parsed, report);
+      const pixCount = candidate.pixKeys.reduce((sum, x) => sum + (x.keys?.length || 0), 0);
+      const exported = parsed.exportedAt ? new Date(parsed.exportedAt).toLocaleString('pt-BR') : 'data não informada (backup antigo)';
+      const summary = [
+        `Backup de: ${exported}`,
+        `Lançamentos: ${candidate.transactions.length}`,
+        `Apps/saldos: ${candidate.wallets.length}`,
+        `Chaves Pix: ${pixCount} em ${candidate.pixKeys.length} cadastro(s)${parsed.backupIncludesPix === false ? ' (backup gerado sem Pix)' : ''}`,
+        `Contas fixas: ${candidate.bills.length} · Metas: ${candidate.goals.length} · Dívidas: ${candidate.debts.length} · Notas: ${candidate.notes.length}`
+      ];
+      if (report.discarded || report.regeneratedIds) {
+        summary.push(`Avisos: ${report.details.join('; ')}. Esses itens não serão importados como estavam.`);
+      }
+      if (!confirm(`Importar este backup?\n\n${summary.join('\n')}\n\nTODOS os dados atuais deste navegador serão substituídos. Antes, um backup dos dados atuais será baixado automaticamente.`)) return;
+      // Rede de segurança: baixa o estado atual antes de substituir.
+      downloadFile(`controle-financeiro-antes-de-importar-${backupTimestamp()}.json`,
+        JSON.stringify(buildBackupPayload(), null, 2), 'application/json;charset=utf-8');
       const previous = db; db = candidate;
-      if (!save()) { db = previous; return; }
-      applyTheme(); render(); closeBackupCenter(); notify('Backup importado com sucesso.');
+      const wasBlocked = storageBlocked; storageBlocked = false;
+      if (!save()) { db = previous; storageBlocked = wasBlocked; return; }
+      document.querySelector('.storage-recovery')?.remove();
+      applyTheme(); render(); closeBackupCenter();
+      notify(report.discarded || report.regeneratedIds
+        ? 'Backup importado com avisos (veja o resumo). Backup anterior baixado.'
+        : 'Backup importado com sucesso. Backup anterior baixado.');
     } catch (err) { notify(err.message || 'Não foi possível importar o backup.', true); } finally { $('#backupFile').value = ''; }
   }
   function csvProtect(value) {
@@ -1270,7 +1450,7 @@
     const wallets = [...db.wallets], token = ++dashboardWalletToken;
     const counts = { money: wallets.filter(w => w.kind === 'money').length, points: wallets.filter(w => w.kind === 'points').length, crypto: wallets.filter(w => w.kind === 'crypto').length };
     const originals = wallets.slice(0, 6).map(w => {
-      const label = w.kind === 'points' ? `${amountLabel(w.balance)} pontos` : w.kind === 'crypto' ? `${amountLabel(w.balance)} ${w.currency}` : cashLabel(w.balance, w.currency);
+      const label = w.kind === 'points' ? `${amountLabel(w.balance)} pontos` : w.kind === 'crypto' ? `${amountLabel(w.balance)} ${w.currency}` : exactCashLabel(w.balance, w.currency);
       return `<div class="dashboard-wallet-entry"><div><strong>${esc(w.app)}</strong><small>${w.kind === 'crypto' ? 'Criptomoeda' : w.kind === 'points' ? 'Pontos' : 'Saldo em moeda'}</small></div><b>${esc(label)}</b></div>`;
     }).join('');
     element.innerHTML = `<div class="mini-stats">${infoCard('Apps com saldo', String(counts.money), 'Moedas tradicionais')}${infoCard('Apps de pontos', String(counts.points), 'Equivalência configurável')}${infoCard('Criptoativos cadastrados', String(counts.crypto), 'Valores por cotação')}</div>${wallets.length ? `<div class="dashboard-wallet-list"><h3>Meus saldos cadastrados</h3>${originals}${wallets.length > 6 ? `<p>Mostrando 6 de ${wallets.length} saldos. Abra Apps, pontos e moedas para ver todos.</p>` : ''}</div>` : ''}<div id="dashboardWalletEstimates" class="mini-stats"><div class="info-card"><small>Estimativa em reais</small><strong>${wallets.length ? 'Calculando…' : '—'}</strong><small>Independente do saldo disponível</small></div></div>`;
@@ -1303,6 +1483,7 @@
     [db.wallets[current], db.wallets[next]] = [db.wallets[next], db.wallets[current]];
     save(); renderWallets();
   }
+  // ===== 06B. CHAVES PIX, DÍVIDAS E CARDS DE SALDOS =====
   function renderPixKeys() {
     const count = db.pixKeys.reduce((sum, x) => sum + (x.keys?.length || (x.key ? 1 : 0)), 0);
     $('#pixStats').innerHTML = infoCard('Chaves cadastradas', String(count), `${db.pixKeys.length} cadastro(s) de pessoas ou instituições`) + infoCard('Armazenamento', 'Neste navegador', 'Dados incluídos em backup JSON');
@@ -1354,7 +1535,10 @@
     const labels = { pixKeys: 'chave Pix', debts: 'dívida ou acordo' };
     const x = db[group].find(r => r.id === id); if (!x) return;
     if (!confirm(`Excluir ${labels[group]} "${x.name || x.creditor}"?`)) return;
-    db[group] = db[group].filter(r => r.id !== id); save(); render(); notify('Registro excluído.');
+    const snapshot = JSON.parse(JSON.stringify(db));
+    db[group] = db[group].filter(r => r.id !== id);
+    if (!save()) { db = snapshot; render(); return; }
+    render(); notify('Registro excluído.');
   }
   let walletRenderToken = 0;
   function renderWallets() {
@@ -1369,7 +1553,7 @@
     $('#walletStats').innerHTML = infoCard('Estimativa convertida em reais', count ? 'Calculando…' : '—', 'Somente saldos com conversão disponível') + infoCard('Aplicativos registrados', String(count), 'Saldos externos, sem movimentação real') + infoCard('Apps de pontos', String(points.length), 'Taxas de troca definidas por você');
     $('#walletCards').innerHTML = visibleWallets.length ? visibleWallets.map(w => {
       const label = w.kind === 'money' ? 'Saldo em moeda' : w.kind === 'points' ? 'Recompensas e pontos' : 'Criptomoeda';
-      const display = w.kind === 'money' ? cashLabel(w.balance, w.currency) : `${amountLabel(w.balance)} ${w.kind === 'points' ? 'pontos' : w.currency}`;
+      const display = w.kind === 'money' ? exactCashLabel(w.balance, w.currency) : `${amountLabel(w.balance)} ${w.kind === 'points' ? 'pontos' : w.currency}`;
       const desc = w.kind === 'points' ? (['ratioBRL', 'ratioUSD', 'ratioCrypto'].includes(w.pointValueMode) ? (w.pointReferencePoints && w.pointReferenceBRL ? `${amountLabel(w.pointReferencePoints)} pontos = ${w.pointValueMode === 'ratioCrypto' ? amountLabel(w.pointReferenceBRL) + ' ' + (w.pointReferenceCrypto || 'BTC') : cashLabel(w.pointReferenceBRL, w.pointValueMode === 'ratioUSD' ? 'USD' : 'BRL')}` : 'Sem equivalência cadastrada') : w.pointValueMode === 'BRL' ? (w.pointUnitValue ? `1 ponto = ${cashLabel(w.pointUnitValue, 'BRL')}` : 'Sem taxa cadastrada') : w.pointValueMode === 'USD' ? (w.pointUnitValue ? `1 ponto = ${cashLabel(w.pointUnitValue, 'USD')}` : 'Sem taxa cadastrada') : (w.pointsPerUsd ? `1 USD = ${amountLabel(w.pointsPerUsd)} pontos` : 'Sem taxa de conversão cadastrada')) : w.kind === 'crypto' ? (w.manualUsdPrice ? `Cotação manual: US$ ${amountLabel(w.manualUsdPrice)} por ${w.currency}` : 'Preço de mercado sujeito a atualização') : `Moeda: ${w.currency}`;
       return `<article class="wallet-card" data-wallet-id="${esc(w.id)}" ${w.kind === 'crypto' ? 'draggable="true"' : ''}><div class="wallet-card-top"><span class="wallet-type">${esc(label)}</span><span class="wallet-symbol">${w.kind === 'money' ? '💵' : w.kind === 'points' ? '✦' : '₿'}</span></div><h3>${esc(w.app)}</h3><strong class="wallet-balance">${esc(display)}</strong><p class="wallet-description">${esc(desc)}</p><div class="wallet-estimate" data-wallet-estimate="${esc(w.id)}">Calculando estimativa…</div><div class="wallet-actions">${w.kind === 'crypto' ? `<button class="action-small wallet-favorite ${w.favorite ? 'is-favorite' : ''}" data-favorite-wallet="${esc(w.id)}" type="button" aria-label="${w.favorite ? 'Desmarcar' : 'Marcar'} favorito" title="Favorito">${w.favorite ? '★' : '☆'}</button><button class="action-small" data-move-wallet="${esc(w.id)}" data-move-direction="-1" type="button" title="Mover para cima" aria-label="Mover para cima">↑</button><button class="action-small" data-move-wallet="${esc(w.id)}" data-move-direction="1" type="button" title="Mover para baixo" aria-label="Mover para baixo">↓</button>` : ''}<button class="button button-outline" data-edit-wallet="${esc(w.id)}" type="button">Editar</button><button class="action-small danger" data-delete-wallet="${esc(w.id)}" type="button" aria-label="Excluir saldo do app ${esc(w.app)}">Excluir</button></div></article>`;
     }).join('') : `<div class="panel empty-state wallet-empty"><span class="empty-symbol">◈</span>${count ? 'Nenhum saldo corresponde ao filtro.' : 'Você ainda não cadastrou saldos de outros aplicativos. Adicione seu primeiro app, pontos ou cripto.'}</div>`;
@@ -1464,6 +1648,17 @@
     $('#closeModal').addEventListener('click', closeModal); $('#cancelModal').addEventListener('click', closeModal);
     $('#modalOverlay').addEventListener('click', e => { if (e.target.id === 'modalOverlay') closeModal() });
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modalOverlay').hidden) closeModal() });
+    // Focus trap do modal principal (mesmo padrão da central de backup):
+    // Tab circula dentro do diálogo enquanto ele estiver aberto.
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Tab' || $('#modalOverlay').hidden) return;
+      const focusables = Array.from($('#modalOverlay').querySelectorAll('button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), a[href]'))
+        .filter(el => el.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0], last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
     // Ações de backup existentes na página Ajuda continuam disponíveis.
     $('#backupExport').addEventListener('click', backupExport); $('#csvExport').addEventListener('click', exportCSV);
     $('#backupImport').addEventListener('click', () => $('#backupFile').click());
@@ -1477,6 +1672,10 @@
     $('#backupCloseButton').addEventListener('click', closeBackupCenter);
     $('#backupOverlay').addEventListener('click', e => { if (e.target.id === 'backupOverlay') closeBackupCenter() });
     $('#backupSaveNow').addEventListener('click', backupExport);
+    $('#backupNoPixNow')?.addEventListener('click', backupExportNoPix);
+    $('#backupProtectedNow')?.addEventListener('click', () => void backupExportProtected());
+    $('#backupExportNoPix')?.addEventListener('click', backupExportNoPix);
+    $('#backupExportProtected')?.addEventListener('click', () => void backupExportProtected());
     $('#backupShareNow').addEventListener('click', backupShare);
     $('#backupRestoreNow').addEventListener('click', () => $('#backupFile').click());
     $('#backupCsvNow').addEventListener('click', exportCSV);

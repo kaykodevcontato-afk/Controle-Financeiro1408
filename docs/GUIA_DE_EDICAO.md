@@ -58,3 +58,16 @@ Notas são armazenadas no mesmo backup JSON. Históricos da calculadora são tem
 - `style.css`: variáveis da paleta rosa e classes `.debt-*`.
 - `index.html`: seção `view-dividas` e Instagram do desenvolvedor.
 - `assets/js/relatorio-impressao.js`: colunas de acordos no relatório.
+
+
+## Proteção de dados e backup (v2.7)
+
+| Alteração | Onde editar |
+|---|---|
+| Leitura tolerante a falhas, cópia de emergência e bloqueio de saves | `app.js`, seção 01 (`load`, `showStorageRecovery`, `save`) |
+| Validação, descartes e IDs duplicados na importação | `app.js`, `normalize(candidate, report)` |
+| Nome/metadados do backup, prévia de importação, backup automático anterior | `app.js`, seção 05 (`buildBackupPayload`, `backupImport`) |
+| Criptografia do backup com senha | `assets/js/backup-cripto.js` (`KaykoBackupCripto`) |
+| Versão do app exibida nos backups | `app.js`, constante `APP_VERSION` (o formato dos dados continua `version: 1`) |
+
+Regras que não devem ser quebradas: nunca sobrescrever dados ilegíveis sem decisão do usuário; importar sempre com prévia e backup automático do estado atual; backup protegido sem a senha é irrecuperável por design.

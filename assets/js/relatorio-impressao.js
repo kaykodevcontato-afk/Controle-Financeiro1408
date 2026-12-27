@@ -28,5 +28,5 @@
     pop.document.open(); pop.document.write(html); pop.document.close(); pop.focus();
     return true;
   }
-  window.KaykoRelatorio = { abrir };
+  (typeof window !== 'undefined' ? window : globalThis).KaykoRelatorio = { abrir };
 })();
